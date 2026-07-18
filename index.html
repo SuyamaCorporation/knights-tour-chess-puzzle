@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ナイトのツアー パズル</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .board-cell {
+    width: 64px; height: 64px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 1rem; font-weight: bold; cursor: pointer;
+    transition: all 0.2s; position: relative; user-select: none;
+  }
+  .board-cell.light { background: #f0d9b5; }
+  .board-cell.dark  { background: #b58863; }
+  .board-cell.visited { opacity: 0.85; }
+  .board-cell.current { box-shadow: inset 0 0 0 3px #4f46e5; }
+  .board-cell.hint-cell { box-shadow: inset 0 0 0 3px #16a34a; background: #86efac !important; }
+  .board-cell.possible { box-shadow: inset 0 0 0 2px #fbbf24; }
+  .board-cell:hover { filter: brightness(1.08); }
+  .board-cell .num {
+    position: absolute; top: 3px; left: 5px;
+    font-size: 0.65rem; color: rgba(0,0,0,0.5);
+  }
+  .knight-icon { font-size: 2rem; line-height: 1; }
+  @keyframes bounce { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-8px)} }
+  .bounce { animation: bounce 0.3s ease; }
+  @keyframes win-flash { 0%,100%{background:#bbf7d0} 50%{background:#4ade80} }
+  .win-cell { animation: win-flash 0.8s ease infinite; }
+</style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-amber-50 via-orange-50 to-yellow-50 flex flex-col items-center p-4">
+
+<div class="w-full max-w-xl">
+  <div class="text-center mb-4">
+    <h1 class="text-3xl font-bold text-amber-900 mb-1">ナイトのツアー パズル</h1>
+    <p class="text-amber-600 text-sm">ナイトで全マスを一度だけ通ってみよう（6×6ボード）</p>
+  </div>
+
+  <!-- Stats -->
+  <div class="flex justify-between items-center bg-white rounded-xl shadow px-4 py-2 mb-4">
+    <div class="text-center">
+      <div class="text-xs text-gray-400">手数</div>
+      <div id="move-count" class="text-xl font-bold text-amber-700">0</div>
+    </div>
+    <div class="text-center">
+      <div class="text-xs text-gray-400">残りマス</div>
+      <div id="remaining" class="text-xl font-bold text-indigo-700">35</div>
+    </div>
+    <div class="text-center">
+      <div class="text-xs text-gray-400">クリア数</div>
+      <div id="clear-count" class="text-xl font-bold text-green-600">0</div>
+    </div>
+    <div class="text-center">
+      <div class="text-xs text-gray-400">ガイド</div>
+      <label class="flex items-center gap-1 cursor-pointer">
+        <input type="checkbox" id="guide-mode" onchange="toggleGuide()" class="w-5 h-5 accent-green-500" aria-label="ガイドモード">
+        <span class="text-sm text-green-700 font-bold">ON</span>
+      </label>
+    </div>
+  </div>
+
+  <!-- Board -->
+  <div class="bg-white rounded-2xl shadow-lg p-4 mb-4 flex justify-center">
+    <div id="board" role="grid" aria-label="6×6チェスボード" class="border-2 border-amber-900 rounded"></div>
+  </div>
+
+  <!-- Info -->
+  <div id="status-msg" class="text-center text-amber-800 font-semibold mb-3 h-6">
+    スタートマスをクリックしてください
+  </div>
+
+  <!-- Buttons -->
+  <div class="flex gap-3 flex-wrap justify-center">
+    <button onclick="newGame()" class="bg-amber-600 hover:bg-amber-700 text-white font-bold px-5 py-2.5 rounded-xl shadow transition" aria-label="新しいゲーム">
+      ♞ 新しいゲーム
+    </button>
+    <button onclick="showHint()" class="bg-green-500 hover:bg-green-600 text-white font-bold px-5 py-2.5 rounded-xl shadow transition" aria-label="ワーンスドルフ法ヒント">
+      💡 ヒント
+    </button>
+    <button onclick="undoMove()" class="bg-blue-400 hover:bg-blue-500 text-white font-bold px-5 py-2.5 rounded-xl shadow transition" aria-label="1手戻す">
+      ↩️ 1手戻す
+    </button>
+    <button onclick="resetBoard()" class="bg-gray-400 hover:bg-gray-500 text-white font-bold px-5 py-2.5 rounded-xl shadow transition" aria-label="リセット">
+      🔄 リセット
+    </button>
+  </div>
+
+  <!-- Guide legend -->
+  <div class="mt-4 bg-white rounded-xl p-3 text-xs text-gray-500 flex flex-wrap gap-3 justify-center shadow">
+    <span><span class="inline-block w-4 h-4 rounded" style="background:#86efac;border:1px solid #16a34a"></span> ワーンスドルフ推奨手</span>
+    <span><span class="inline-block w-4 h-4 rounded border-2 border-yellow-400"></span> 移動可能マス</span>
+    <span>♞ 現在地</span>
+    <span class="text-gray-400">数字=訪問順</span>
+  </div>
+</div>
+
+<script>
+const SIZE = 6;
+const KNIGHT_MOVES = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+
+let board = []; // 0=unvisited, n=visit order
+let knightPos = null; // {r,c}
+let moveCount = 0;
+let history = []; // [{r,c}]
+let guideMode = true;
+let gameOver = false;
+let hintCell = null;
+
+const STORAGE_KEY = 'knights-tour';
+
+function loadStorage() { try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch { return {}; } }
+function saveStorage(d) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch {} }
+
+function init() {
+  board = Array.from({length:SIZE}, () => Array(SIZE).fill(0));
+  knightPos = null; moveCount = 0; history = []; gameOver = false; hintCell = null;
+  renderBoard();
+  setStatus('スタートマスをクリックしてください');
+  document.getElementById('move-count').textContent = '0';
+  document.getElementById('remaining').textContent = SIZE*SIZE;
+  const st = loadStorage();
+  document.getElementById('clear-count').textContent = st.clears || 0;
+}
+
+function newGame() { init(); }
+function resetBoard() { init(); }
+
+function toggleGuide() {
+  guideMode = document.getElementById('guide-mode').checked;
+  renderBoard();
+}
+
+function isValid(r, c) { return r>=0 && r<SIZE && c>=0 && c<SIZE; }
+
+function getPossibleMoves(r, c) {
+  return KNIGHT_MOVES.map(([dr,dc])=>({r:r+dr,c:c+dc})).filter(p=>isValid(p.r,p.c)&&board[p.r][p.c]===0);
+}
+
+// Warnsdorff: return move with fewest onward moves
+function warnsdorff(r, c) {
+  const moves = getPossibleMoves(r, c);
+  if (moves.length===0) return null;
+  moves.sort((a,b) => getPossibleMoves(a.r,a.c).length - getPossibleMoves(b.r,b.c).length);
+  return moves[0];
+}
+
+function cellId(r,c) { return `cell-${r}-${c}`; }
+
+function renderBoard() {
+  const boardEl = document.getElementById('board');
+  boardEl.innerHTML = '';
+  boardEl.style.display = 'grid';
+  boardEl.style.gridTemplateColumns = `repeat(${SIZE}, 64px)`;
+
+  const possibleSet = new Set();
+  if (knightPos) {
+    getPossibleMoves(knightPos.r, knightPos.c).forEach(p => possibleSet.add(`${p.r},${p.c}`));
+  }
+
+  for (let r=0; r<SIZE; r++) {
+    for (let c=0; c<SIZE; c++) {
+      const cell = document.createElement('div');
+      const isLight = (r+c)%2===0;
+      cell.className = `board-cell ${isLight?'light':'dark'}`;
+      cell.id = cellId(r,c);
+      cell.setAttribute('role','gridcell');
+      cell.setAttribute('aria-label', `行${r+1} 列${c+1}`);
+
+      const isPossible = possibleSet.has(`${r},${c}`);
+      const isHint = hintCell && hintCell.r===r && hintCell.c===c;
+      const isCurrent = knightPos && knightPos.r===r && knightPos.c===c;
+
+      if (guideMode && isHint) cell.classList.add('hint-cell');
+      else if (guideMode && isPossible) cell.classList.add('possible');
+      if (isCurrent) cell.classList.add('current');
+
+      if (board[r][c] > 0) {
+        cell.classList.add('visited');
+        const num = document.createElement('div'); num.className = 'num'; num.textContent = board[r][c];
+        cell.appendChild(num);
+        // Color visited based on how old
+        const age = board[r][c] / (SIZE*SIZE);
+        cell.style.background = isCurrent ? (isLight?'#f0d9b5':'#b58863') : `hsl(${240-age*120},60%,${isLight?75:55}%)`;
+      }
+
+      if (isCurrent) {
+        const knight = document.createElement('div'); knight.className = 'knight-icon'; knight.textContent = '♞';
+        cell.appendChild(knight);
+      }
+
+      cell.onclick = () => handleClick(r, c);
+      boardEl.appendChild(cell);
+    }
+  }
+}
+
+function handleClick(r, c) {
+  if (gameOver) return;
+  hintCell = null;
+
+  if (knightPos === null) {
+    // Place knight
+    moveCount = 1;
+    board[r][c] = 1;
+    knightPos = {r, c};
+    history = [{r, c}];
+    updateStats();
+    renderBoard();
+    setStatus(`(${r+1},${c+1}) からスタート！`);
+    return;
+  }
+
+  // Check if valid knight move
+  const possible = getPossibleMoves(knightPos.r, knightPos.c);
+  const isValidMove = possible.some(p => p.r===r && p.c===c);
+  if (!isValidMove) { setStatus('そこには移動できません（L字移動のみ可）'); return; }
+
+  // Move
+  moveCount++;
+  board[r][c] = moveCount;
+  history.push({...knightPos});
+  knightPos = {r, c};
+  updateStats();
+  renderBoard();
+
+  // Animate
+  document.getElementById(cellId(r,c)).classList.add('bounce');
+
+  const totalCells = SIZE * SIZE;
+  if (moveCount === totalCells) {
+    gameOver = true;
+    setStatus('🎉 全マス制覇！ おめでとうございます！');
+    // Win animation
+    for (let rr=0;rr<SIZE;rr++) for (let cc=0;cc<SIZE;cc++) {
+      setTimeout(() => document.getElementById(cellId(rr,cc)).classList.add('win-cell'), (rr*SIZE+cc)*30);
+    }
+    const st = loadStorage(); st.clears = (st.clears||0)+1; saveStorage(st);
+    document.getElementById('clear-count').textContent = st.clears;
+  } else {
+    const nextMoves = getPossibleMoves(r, c);
+    if (nextMoves.length === 0 && moveCount < totalCells) {
+      setStatus('詰まった！リセットするか1手戻してください');
+    } else {
+      setStatus(`手数: ${moveCount} / 残り: ${totalCells - moveCount} マス`);
+    }
+  }
+}
+
+function showHint() {
+  if (!knightPos || gameOver) return;
+  const hint = warnsdorff(knightPos.r, knightPos.c);
+  if (!hint) { setStatus('移動可能なマスがありません'); return; }
+  hintCell = hint;
+  renderBoard();
+  setStatus(`ヒント: (${hint.r+1},${hint.c+1}) が推奨手（ワーンスドルフ法）`);
+}
+
+function undoMove() {
+  if (history.length === 0) return;
+  board[knightPos.r][knightPos.c] = 0;
+  if (history.length === 1) {
+    // undo the very first move
+    board[history[0].r][history[0].c] = 0;
+    history = []; knightPos = null; moveCount = 0;
+    updateStats(); renderBoard();
+    setStatus('スタートマスをクリックしてください');
+    return;
+  }
+  knightPos = history.pop();
+  moveCount--;
+  hintCell = null; gameOver = false;
+  updateStats(); renderBoard();
+  setStatus(`手数: ${moveCount} / 残り: ${SIZE*SIZE - moveCount} マス`);
+}
+
+function updateStats() {
+  document.getElementById('move-count').textContent = moveCount;
+  document.getElementById('remaining').textContent = SIZE*SIZE - moveCount;
+}
+
+function setStatus(msg) { document.getElementById('status-msg').textContent = msg; }
+
+// Initialize guide mode checkbox
+document.getElementById('guide-mode').checked = true;
+init();
+</script>
+</body>
+</html>
